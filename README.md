@@ -2,6 +2,10 @@
 
 DeviceShare transfers text and files up to 8 MiB between Windows and Android. Windows runs from a single EXE and opens the interface in your default browser. Android installs from a single APK and shows the same interface inside the app.
 
+## Demo video
+
+The narrated walkthrough shows Windows setup and walks through Android installation, pairing, and transfers for the standalone preview. [Download the video](marketing/assets/deviceshare/demo.mp4) or see the [storyboard and recorded test results](marketing/assets/deviceshare/DEMO.md).
+
 ## Connect
 
 1. Launch DeviceShare on Windows and open the Android app on the same Wi-Fi network.
