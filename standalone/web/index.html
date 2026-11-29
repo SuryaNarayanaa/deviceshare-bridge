@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src blob:; base-uri 'none'; form-action 'none'">
+<title>DeviceShare</title>
+<style>
+  :root { color-scheme: light; --ink:#17283c; --muted:#475d71; --blue:#174f8e; --line:#cbd8e2; --paper:#f4f7fa; }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--paper); color:var(--ink); font:1rem/1.55 system-ui,sans-serif }
+  main { max-width:52rem; padding:clamp(1.2rem,5vw,3.2rem); margin:auto }
+  header { display:flex; align-items:baseline; justify-content:space-between; gap:.75rem; border-bottom:1px solid var(--line); padding-bottom:1.2rem }
+  h1,h2 { line-height:1.15; letter-spacing:-.025em; margin:0 }
+  h1 { font-size:clamp(2rem,6vw,3.1rem) }
+  h2 { font-size:1.3rem }
+  section, details { margin-top:1.55rem }
+  details { padding-bottom:1.4rem; border-bottom:1px solid var(--line) }
+  summary { font-weight:650; cursor:pointer }
+  p { color:var(--muted); margin:.6rem 0 1rem }
+  label { display:block; margin-top:.75rem; font-weight:600 }
+  input:not([type=file]), textarea { display:block; width:100%; margin:.35rem 0 .75rem; border:1px solid var(--line); border-radius:.45rem; background:#fff; color:var(--ink); padding:.7rem; font:inherit }
+  textarea { resize:vertical; min-height:5rem }
+  input[type=file] { max-width:100%; margin:.5rem 0 }
+  button { min-height:2.65rem; padding:.55rem .85rem; font:inherit; font-weight:600; border:1px solid var(--line); border-radius:.45rem; background:#fff; color:var(--ink); cursor:pointer }
+  button:hover { background:#e9eff6 }
+  button.primary { background:var(--blue); color:#fff; border-color:var(--blue) }
+  button.primary:hover { background:#113e70 }
+  button:disabled { opacity:.55; cursor:wait }
+  :focus-visible { outline:3px solid #3273bd; outline-offset:2px }
+  .actions { display:flex; flex-wrap:wrap; gap:.55rem; margin-top:.65rem }
+  .status { font-weight:600; overflow-wrap:anywhere; margin:1rem 0 0; min-height:1.6em }
+  .entry { border-bottom:1px solid var(--line); padding:.85rem 0; overflow-wrap:anywhere }
+  .entry p { white-space:pre-wrap; max-height:12rem; overflow:auto }
+  #qr img { display:block; width:min(100%, 16rem); aspect-ratio:1; margin:1rem 0; border:1px solid var(--line) }
+  [hidden] { display:none !important }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>DeviceShare</h1><button id="quit" hidden>Quit desktop app</button></header>
+  <details id="pairing" open>
+    <summary>Connect devices</summary>
+    <p>Create an invite on your desktop. Scan it in DeviceShare on Android, or paste the invite on another device.</p>
+    <label for="relay">Relay address</label>
+    <input id="relay" type="url" placeholder="https://your-relay.example">
+    <div class="actions"><button id="create" class="primary">Create invite</button><button id="scan" hidden>Scan invite</button><button id="disconnect" hidden>Leave session</button></div>
+    <div id="qr"></div>
+    <label for="invite">Pairing invite</label>
+    <textarea id="invite" spellcheck="false" autocomplete="off" placeholder="Paste an invite from another device"></textarea>
+    <div class="actions"><button id="join">Join session</button><button id="copyInvite" hidden>Copy invite</button></div>
+  </details>
+  <p class="status" id="status" role="status">Create an invite or join a session.</p>
+  <section id="compose" hidden>
+    <h2>Send</h2>
+    <label for="text">Text</label><textarea id="text" placeholder="Paste or type text"></textarea>
+    <div class="actions"><button id="sendText" class="primary">Send text</button><button id="readClipboard">Use clipboard</button></div>
+    <label for="file">File up to 8 MB</label><input id="file" type="file">
+    <div class="actions"><button id="sendFile">Send file</button></div>
+  </section>
+  <section id="received" hidden>
+    <h2>Received</h2><p id="empty">Incoming text and files appear here while the app is open.</p>
+    <div id="entries"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const android = typeof DeviceShareNative !== "undefined";
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const cap = 8 * 1024 * 1024;
+let session, qrURL, generation = 0, polling = false;
+let seen = new Set();
+const device = hex(crypto.getRandomValues(new Uint8Array(16)));
+
+function hex(bytes) { return Array.from(bytes, x => x.toString(16).padStart(2, "0")).join(""); }
+function b64(bytes) {
+  let text = "";
+  for (let start = 0; start < bytes.length; start += 16384) {
+    text += String.fromCharCode(...bytes.subarray(start, start + 16384));
+  }
+  return btoa(text);
+}
+function unb64(text) { return Uint8Array.from(atob(text), item => item.charCodeAt(0)); }
+function status(text) { $("status").textContent = text; }
+function on(id, action) {
+  $(id).addEventListener("click", async () => {
+    $(id).disabled = true;
+    try { await action(); }
+    catch (error) { status(error.message || "Something went wrong. Try again."); }
+    finally { $(id).disabled = false; }
+  });
+}
+
+async function relay(route, method = "GET", body = "", active = session) {
+  const packet = JSON.stringify({ relay: active.relay, path: "/mailbox/" + active.room + route, method, body });
+  if (android) {
+    const response = JSON.parse(DeviceShareNative.request(packet));
+    if (response.code < 200 || response.code > 299) throw new Error(response.body || "Relay unavailable.");
+    return response.body;
+  }
+  const response = await fetch("/api/transport", { method: "POST", body: packet, headers: { "Content-Type": "application/json" } });
+  const result = await response.text();
+  if (!response.ok) throw new Error(result.trim() || "Relay unavailable.");
+  return result;
+}
+
+async function prepare(invite) {
+  if (!invite.startsWith("DS1.") || invite.length > 2048) throw new Error("Paste a DeviceShare invite first.");
+  let config;
+  try { config = JSON.parse(dec.decode(unb64(invite.slice(4)))); }
+  catch (_) { throw new Error("That invite is incomplete or invalid."); }
+  const key = unb64(config.key);
+  if (key.length !== 32) throw new Error("Invalid pairing key.");
+  const address = new URL(config.relay);
+  if (!["http:", "https:"].includes(address.protocol) || address.username || address.password ||
+      address.pathname !== "/" || address.search || address.hash) throw new Error("Invalid relay address.");
+  return {
+    relay: address.origin,
+    room: hex(new Uint8Array(await crypto.subtle.digest("SHA-256", key)).slice(0, 16)),
+    key: await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"])
+  };
+}
+
+async function connect(invite) {
+  const prepared = await prepare(invite);
+  await relay("", "GET", "", prepared);
+  await publish({ kind: "hello" }, prepared);
+  generation++;
+  session = prepared;
+  seen = new Set();
+  $("invite").value = invite;
+  $("entries").replaceChildren();
+  clearQR();
+  $("empty").hidden = false;
+  for (const id of ["disconnect", "compose", "received", "copyInvite"]) $(id).hidden = false;
+  status("Session ready. Share the invite to connect another device.");
+  poll();
+}
+
+function clearQR() {
+  if (qrURL) URL.revokeObjectURL(qrURL);
+  qrURL = undefined;
+  $("qr").replaceChildren();
+}
+
+async function publish(payload, active = session) {
+  if (!active) throw new Error("Join a session first.");
+  const id = hex(crypto.getRandomValues(new Uint8Array(16)));
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const plain = enc.encode(JSON.stringify({ ...payload, sender: device }));
+  const box = await crypto.subtle.encrypt({ name:"AES-GCM", iv:nonce, additionalData:enc.encode(active.room + id) }, active.key, plain);
+  await relay("/" + id, "POST", b64(nonce) + "." + b64(new Uint8Array(box)), active);
+}
+
+async function poll() {
+  if (!session || polling || document.hidden) return;
+  polling = true;
+  const current = session, epoch = generation;
+  try {
+    const ids = JSON.parse(await relay("", "GET", "", current));
+    if (!Array.isArray(ids) || ids.length > 512) throw new Error("Invalid relay response.");
+    for (const id of ids) {
+      if (generation !== epoch) break;
+      if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || seen.has(id)) continue;
+      const [iv, box] = (await relay("/" + id, "GET", "", current)).split(".");
+      let item;
+      try {
+        const plain = await crypto.subtle.decrypt({ name:"AES-GCM", iv:unb64(iv), additionalData:enc.encode(current.room + id) }, current.key, unb64(box));
+        item = JSON.parse(dec.decode(plain));
+      } catch (_) { seen.add(id); continue; }
+      if (generation !== epoch) break;
+      seen.add(id);
+      if (item.sender !== device) receive(item);
+    }
+    const idsSet = new Set(ids);
+    for (const id of seen) if (!idsSet.has(id)) seen.delete(id);
+  } catch (error) {
+    if (epoch === generation) status("Connection interrupted. DeviceShare will retry.");
+  } finally { polling = false; }
+}
+
+function receive(item) {
+  if (item.kind === "hello") { status("Another device joined this session."); return; }
+  const row = document.createElement("div");
+  row.className = "entry";
+  const summary = document.createElement("p");
+  const button = document.createElement("button");
+  if (item.kind === "text" && typeof item.text === "string") {
+    summary.textContent = item.text;
+    button.textContent = "Copy text";
+    button.onclick = async () => { try { await copy(item.text); status("Text copied."); } catch (_) { status("Clipboard access was denied."); } };
+  } else if (item.kind === "file" && typeof item.data === "string" && typeof item.name === "string") {
+    const name = item.name.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(0, 160) || "download";
+    summary.textContent = name;
+    button.textContent = "Save file";
+    button.onclick = () => {
+      try {
+        if (android) {
+          if (!DeviceShareNative.save(name, item.data)) throw new Error("Unable to open the save dialog.");
+          return;
+        }
+        const download = document.createElement("a");
+        const address = URL.createObjectURL(new Blob([unb64(item.data)]));
+        download.href = address;
+        download.download = name;
+        download.click();
+        setTimeout(() => URL.revokeObjectURL(address), 30000);
+      } catch (error) { status(error.message || "Unable to save the file."); }
+    };
+  } else return;
+  row.append(summary, button);
+  $("entries").prepend(row);
+  if ($("entries").children.length > 12) $("entries").lastElementChild.remove();
+  $("empty").hidden = true;
+  status(item.kind === "file" ? "File received." : "Text received.");
+}
+
+async function copy(text) {
+  if (android) { if (!DeviceShareNative.copy(text)) throw new Error("Clipboard access was denied."); }
+  else await navigator.clipboard.writeText(text);
+}
+
+on("create", async () => {
+  const invite = "DS1." + b64(enc.encode(JSON.stringify({
+    relay:$("relay").value.trim(), key:b64(crypto.getRandomValues(new Uint8Array(32)))
+  })));
+  await connect(invite);
+  if (!android) {
+    const image = await fetch("/api/invite-qr", { method:"POST", body:invite });
+    if (!image.ok) throw new Error("QR code unavailable. Copy the invite instead.");
+    qrURL = URL.createObjectURL(await image.blob());
+    const code = new Image();
+    code.alt = "DeviceShare pairing invite QR code";
+    code.src = qrURL;
+    $("qr").append(code);
+  }
+});
+on("join", () => connect($("invite").value.trim()));
+on("scan", () => { DeviceShareNative.scan(); });
+window.joinScannedInvite = async invite => {
+  $("invite").value = invite;
+  try { await connect(invite); }
+  catch (error) { status(error.message || "Could not join that invite."); }
+};
+on("copyInvite", async () => { await copy($("invite").value); status("Invite copied. Paste it into DeviceShare on the other device."); });
+on("disconnect", () => {
+  generation++;
+  session = undefined;
+  seen.clear();
+  $("invite").value = "";
+  clearQR();
+  $("entries").replaceChildren();
+  for (const id of ["disconnect", "compose", "received", "copyInvite"]) $(id).hidden = true;
+  status("Left the session.");
+});
+on("sendText", async () => {
+  if (!$("text").value.trim()) throw new Error("Enter some text first.");
+  if (enc.encode($("text").value).length > 65536) throw new Error("Text must be smaller than 64 KB.");
+  await publish({ kind:"text", text:$("text").value });
+  status("Text sent to the session.");
+});
+on("readClipboard", async () => {
+  $("text").value = android ? DeviceShareNative.readClipboard() : await navigator.clipboard.readText();
+  $("text").focus();
+});
+on("sendFile", async () => {
+  const file = $("file").files[0];
+  if (!file) throw new Error("Choose a file first.");
+  if (file.size > cap) throw new Error("Choose a file smaller than 8 MB.");
+  status("Encrypting and sending the file.");
+  await publish({ kind:"file", name:file.name, data:b64(new Uint8Array(await file.arrayBuffer())) });
+  status("File sent to the session.");
+});
+on("quit", async () => {
+  await fetch("/api/quit", { method:"POST" });
+  generation++;
+  session = undefined;
+  status("DeviceShare stopped. You can close this window.");
+});
+if (android) {
+  $("relay").placeholder = "Use the relay address from your desktop";
+  $("scan").hidden = false;
+} else {
+  $("quit").hidden = false;
+  fetch("/api/default").then(response => response.json()).then(relay => { $("relay").value = relay; })
+    .catch(() => status("The local DeviceShare process is unavailable."));
+}
+setInterval(poll, 1800);
+</script>
+</body>
+</html>

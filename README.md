@@ -1,5 +1,7 @@
 # DeviceShare Bridge
 
+Looking for the standalone Windows, Linux, and Android preview? See [DeviceShare standalone](standalone/README.md) for its single-download setup and limits.
+
 DeviceShare Bridge is a Windows control panel that connects a Windows clipboard to a Wayland Linux desktop over SSH and can forward text to a paired Android phone through KDE Connect. It can also run a separate Syncthing profile for a shared folder. Put documents, photos, videos, and other files in that folder to sync them.
 
 ## Install
