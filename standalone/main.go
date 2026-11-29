@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"os/exec"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -288,11 +287,7 @@ func server(address string, handler http.Handler) *http.Server {
 
 func openUI() {
 	address := "http://" + uiAddress
-	if runtime.GOOS == "windows" {
-		exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", address).Start()
-	} else {
-		exec.Command("xdg-open", address).Start()
-	}
+	exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", address).Start()
 	fmt.Println("DeviceShare:", address)
 }
 
