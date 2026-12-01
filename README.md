@@ -1,5 +1,39 @@
 # DeviceShare
 
+## Send files between Windows and Omarchy
+
+The desktop integration streams files over SSH with no DeviceShare file size limit.
+It queues a local copy of each selected file, then retries when the peer comes
+back online. The Windows background worker starts at sign-in and handles both
+directions. Received files go to `Downloads/DeviceShare` on either machine.
+
+1. Confirm that Windows can connect to Omarchy using an SSH key. Run
+   `ssh t3-omarchy true` once from PowerShell and verify the host key if
+   prompted. The background worker requires a trusted host and a key available
+   without a prompt.
+2. On Omarchy, with Python 3 installed, run `bash desktop/install-omarchy.sh`
+   from this checkout. If you have the checkout only on Windows, copy the
+   `desktop` folder first with `scp -r .\desktop t3-omarchy:~/`.
+3. On Windows, with Python 3 installed, run `.\desktop\install-windows.ps1`
+   from PowerShell. Pass `-SshAlias your-alias` if your SSH alias differs.
+   For an alternate route to the same trusted machine, pass
+   `-SshHostName` and `-SshHostKeyAlias` to select the address and the
+   existing known-hosts entry.
+
+Select one or more local files, then right-click:
+
+- **Windows Explorer** → **Show more options** if needed → **Send to** → **Omarchy**.
+- **Omarchy (Nautilus)** → **Scripts** → **Send to Windows**.
+
+Keep Windows awake and signed in for delivery. Queued files survive a restart.
+Any regular file type works. Filenames incompatible with Windows are adjusted,
+and name collisions get a suffix. Files are staged in the destination directory
+before they appear, which requires a filesystem that supports hard links
+(such as NTFS, ext4, or Btrfs). The Windows worker logs connection errors to
+`%LOCALAPPDATA%\DeviceShare\Desktop\worker.log`.
+
+## Standalone browser preview
+
 DeviceShare transfers text and files up to 8 MiB between Windows and Android. Windows runs from a single EXE and opens the interface in your default browser. Android installs from a single APK and shows the same interface inside the app.
 
 ## Demo video
